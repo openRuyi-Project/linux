@@ -51,6 +51,7 @@ properties:
       - items:
           - enum:
               - sophgo,srd3-10
+              - sophgo,srd3-12
           - const: sophgo,sg2044
 
 additionalProperties: true
