@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/math64.h>
 #include <linux/media-bus-format.h>
@@ -136,6 +137,7 @@ static const struct spacemit_dp_link_config {
  * @phy: DP PHY handle.
  * @phy_powered: Controller-side mirror of the PHY framework's power refcount.
  * @edp_mode: True when this instance drives an embedded panel.
+ * @irq: HPD interrupt of a DP instance, 0 for eDP.
  * @component_added: True once the component is registered; for eDP that is
  *	when the panel has probed.
  * @mode_lock: Serialises detect, EDID read, enable and disable.
@@ -174,6 +176,7 @@ struct spacemit_dp_dev {
 	bool phy_powered;
 
 	bool edp_mode;
+	int irq;
 	bool component_added;
 	struct mutex mode_lock;	/* detect, EDID read, enable, disable */
 
@@ -609,6 +612,18 @@ static int spacemit_dp_phy_on(struct spacemit_dp_dev *dp)
 		return ret;
 
 	dp->phy_powered = true;
+
+	/*
+	 * The HPD event enables only latch while the pixel PLL runs; written
+	 * earlier they read back as zero. They speed up hotplug detection;
+	 * connector polling still covers the time the link is down.
+	 */
+	if (dp->irq)
+		regmap_write_bits(dp->regs, DP_HPD_INTERRUPT_ENABLE,
+				  DP_SINK_IRQ_EVENT_MSK | DP_HOT_PLUG_EVENT_MSK |
+				  DP_HOT_UNPLUG_EVENT_MSK |
+				  DP_SINK_UNPLUG_ERROR_EVENT_MSK,
+				  DP_HOT_PLUG_EVENT_MSK | DP_HOT_UNPLUG_EVENT_MSK);
 	return 0;
 }
 
@@ -654,6 +669,19 @@ spacemit_dp_hw_detect_hpd(struct spacemit_dp_dev *dp)
 		connector_status = connector_status_disconnected;
 
 	return connector_status;
+}
+
+/* Returns true when a latched HPD event was pending and got acked. */
+static bool spacemit_dp_hw_clean_hpd(struct spacemit_dp_dev *dp)
+{
+	u32 status, events;
+
+	regmap_read(dp->regs, DP_HPD_INTERRUPT_STATUS, &status);
+	events = status & (DP_HOT_PLUG_EVENT | DP_HOT_UNPLUG_EVENT);
+	if (events)
+		regmap_write(dp->regs, DP_HPD_INTERRUPT_STATUS, events);
+
+	return events;
 }
 
 static int spacemit_dp_set_training_pattern(struct spacemit_dp_dev *dp,
@@ -1534,6 +1562,32 @@ static const struct drm_bridge_funcs spacemit_dp_bridge_funcs = {
 	.edid_read			= spacemit_dp_bridge_edid_read,
 };
 
+static irqreturn_t spacemit_dp_irq_handler(int irq, void *data)
+{
+	struct spacemit_dp_dev *dp = data;
+
+	/*
+	 * Wake the thread for a latched plug or unplug event; it re-runs
+	 * .detect() under mode_lock and notifies the connector if needed.
+	 */
+	return spacemit_dp_hw_clean_hpd(dp) ? IRQ_WAKE_THREAD : IRQ_NONE;
+}
+
+static irqreturn_t spacemit_dp_hotplug_event_handler(int irq, void *data)
+{
+	struct spacemit_dp_dev *dp = data;
+	int idx;
+
+	if (!drm_dev_enter(dp->drm, &idx))
+		return IRQ_HANDLED;
+
+	/* The DP bridge has no OP_HPD, so notify the connector directly. */
+	drm_connector_helper_hpd_irq_event(dp->connector);
+
+	drm_dev_exit(idx);
+	return IRQ_HANDLED;
+}
+
 static int spacemit_dp_resource_init(struct spacemit_dp_dev *dp,
 				     struct platform_device *pdev)
 {
@@ -1642,21 +1696,10 @@ static int spacemit_dp_dev_init(struct spacemit_dp_dev *dp)
 	regmap_write_bits(dp->regs, DP_GENERAL_INTERRUPT_MASK,
 			  DP_VIDEO_FIFO_OVERFLOW_INT_STA_S0_MSK,
 			  FIELD_PREP(DP_VIDEO_FIFO_OVERFLOW_INT_STA_S0_MSK, 0x0));
-	regmap_write_bits(dp->regs, DP_HPD_INTERRUPT_ENABLE,
-			  DP_SINK_IRQ_EVENT_MSK,
-			  FIELD_PREP(DP_SINK_IRQ_EVENT_MSK, 0x0));
+	/* The HPD event enables are set in spacemit_dp_phy_on(). */
 	regmap_write_bits(dp->regs, DP_GENERAL_INTERRUPT_MASK,
 			  DP_HPD_INT_STA_MSK,
-			  FIELD_PREP(DP_HPD_INT_STA_MSK, 0x0));
-	regmap_write_bits(dp->regs, DP_HPD_INTERRUPT_ENABLE,
-			  DP_HOT_PLUG_EVENT_MSK,
-			  FIELD_PREP(DP_HOT_PLUG_EVENT_MSK, 0x0));
-	regmap_write_bits(dp->regs, DP_HPD_INTERRUPT_ENABLE,
-			  DP_HOT_UNPLUG_EVENT_MSK,
-			  FIELD_PREP(DP_HOT_UNPLUG_EVENT_MSK, 0x0));
-	regmap_write_bits(dp->regs, DP_HPD_INTERRUPT_ENABLE,
-			  DP_SINK_UNPLUG_ERROR_EVENT_MSK,
-			  FIELD_PREP(DP_SINK_UNPLUG_ERROR_EVENT_MSK, 0x0));
+			  FIELD_PREP(DP_HPD_INT_STA_MSK, !!dp->irq));
 	usleep_range(2000, 4000);
 
 	regmap_write_bits(dp->regs, DP_PHYIF_CTRL_ADDR, DP_PHY_BUSY_BYP,
@@ -1727,6 +1770,13 @@ static int spacemit_dp_bind(struct device *dev, struct device *master,
 		goto err_encoder;
 	}
 
+	/*
+	 * Polling stays the baseline because the pixel clock gates the HPD
+	 * interrupt; the interrupt only shortens the detection latency.
+	 */
+	if (dp->irq)
+		dp->connector->polled |= DRM_CONNECTOR_POLL_HPD;
+
 	ret = spacemit_dp_dev_init(dp);
 
 	/*
@@ -1741,6 +1791,11 @@ static int spacemit_dp_bind(struct device *dev, struct device *master,
 
 	if (dp->connector_status == connector_status_connected)
 		spacemit_dp_hw_read_sink_caps(dp);
+
+	if (dp->irq) {
+		spacemit_dp_hw_clean_hpd(dp);
+		enable_irq(dp->irq);
+	}
 
 	return 0;
 
@@ -1760,6 +1815,9 @@ static void spacemit_dp_unbind(struct device *dev, struct device *master,
 			       void *data)
 {
 	struct spacemit_dp_dev *dp = dev_get_drvdata(dev);
+
+	if (dp->irq)
+		disable_irq(dp->irq);
 
 	/* The connector this work touches dies with the DRM device. */
 	cancel_work_sync(&dp->modeset_retry_work);
@@ -1969,6 +2027,20 @@ static int spacemit_dp_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dp);
 
+	if (!dp->edp_mode) {
+		dp->irq = platform_get_irq(pdev, 0);
+		if (dp->irq < 0)
+			return dp->irq;
+
+		/* The handlers need bind-created state. */
+		ret = devm_request_threaded_irq(dev, dp->irq,
+						spacemit_dp_irq_handler,
+						spacemit_dp_hotplug_event_handler,
+						IRQF_NO_AUTOEN, dev_name(dev), dp);
+		if (ret)
+			return ret;
+	}
+
 	/* Balanced by the phy_exit() in spacemit_dp_hw_disable(). */
 	ret = phy_init(dp->phy);
 	if (ret)
@@ -2025,11 +2097,13 @@ static void spacemit_dp_shutdown(struct platform_device *pdev)
 
 	/*
 	 * The DP device can shut down before the DPU. Stop connector polling
-	 * and take the pipeline down before the AUX and pixel clocks go away;
-	 * otherwise AUX transfers keep timing out and a reboot after failed
-	 * link training stalls.
+	 * and the HPD interrupt, and take the pipeline down, before the AUX
+	 * and pixel clocks go away; otherwise AUX transfers keep timing out
+	 * and a reboot after failed link training stalls.
 	 */
 	if (dp->drm) {
+		if (dp->irq)
+			disable_irq(dp->irq);
 		drm_kms_helper_poll_disable(dp->drm);
 		drm_atomic_helper_shutdown(dp->drm);
 	}
