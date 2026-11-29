@@ -637,7 +637,27 @@ static struct platform_driver spacemit_dpu_driver = {
 		.suppress_bind_attrs = true,
 	},
 };
-module_platform_driver(spacemit_dpu_driver);
+
+static struct platform_driver * const spacemit_drm_drivers[] = {
+#ifdef CONFIG_SPACEMIT_INNO_DP
+	&spacemit_dp_driver,
+#endif
+	&spacemit_dpu_driver,
+};
+
+static int __init spacemit_drm_init(void)
+{
+	return platform_register_drivers(spacemit_drm_drivers,
+					 ARRAY_SIZE(spacemit_drm_drivers));
+}
+module_init(spacemit_drm_init);
+
+static void __exit spacemit_drm_exit(void)
+{
+	platform_unregister_drivers(spacemit_drm_drivers,
+				    ARRAY_SIZE(spacemit_drm_drivers));
+}
+module_exit(spacemit_drm_exit);
 
 MODULE_DESCRIPTION("SpacemiT DRM KMS master driver");
 MODULE_LICENSE("GPL");
