@@ -121,6 +121,7 @@ static const struct spacemit_dp_link_config {
  * @regs: Regmap over the DP controller register block.
  * @aux: DPCD AUX channel, registered at bind.
  * @dpcd: Raw DPCD capability bytes.
+ * @desc: DP sink or branch descriptor, including sink-count quirks.
  * @lane_count: Lane count chosen by link training (1, 2 or 4).
  * @link_rate: Link rate chosen by link training, in kbit/s.
  * @link: Link limits: the sink's capabilities, clamped to the PHY and
@@ -158,6 +159,7 @@ struct spacemit_dp_dev {
 	struct drm_dp_aux aux;
 
 	u8 dpcd[DP_RECEIVER_CAP_SIZE];
+	struct drm_dp_desc desc;
 	int lane_count;
 	u32 link_rate;
 
@@ -514,12 +516,16 @@ static void spacemit_dp_hw_read_sink_caps(struct spacemit_dp_dev *dp)
 		drm_warn_ratelimited(dp->drm, "failed to read DPCD: %zd\n",
 				     ret);
 		memset(dp->dpcd, 0, sizeof(dp->dpcd));
+		memset(&dp->desc, 0, sizeof(dp->desc));
 		dp->link.max_rate = 0;
 		dp->link.max_num_lanes = 0;
 		return;
 	}
 
 	dp->link.revision = dp->dpcd[DP_DPCD_REV];
+
+	if (drm_dp_read_desc(&dp->aux, &dp->desc, drm_dp_is_branch(dp->dpcd)))
+		memset(&dp->desc, 0, sizeof(dp->desc));
 
 	/* drm_dp_max_link_rate() is in 10 kbit/s; the source stops at HBR2. */
 	dp->link.max_rate = min_t(u32, drm_dp_max_link_rate(dp->dpcd) * 10,
@@ -1145,9 +1151,13 @@ spacemit_dp_bridge_detect(struct drm_bridge *bridge, struct drm_connector *conne
 	    dp->connector_status != connector_status_connected)
 		spacemit_dp_hw_read_sink_caps(dp);
 
-	/* A branch device holds HPD up with no sink behind it. */
+	/*
+	 * A DP-to-HDMI adapter can keep HPD up with no display behind it.
+	 * The helpers honour the branch quirks for an unreliable sink count.
+	 */
 	if (status == connector_status_connected &&
-	    drm_dp_is_branch(dp->dpcd) && !drm_dp_read_sink_count(&dp->aux))
+	    drm_dp_read_sink_count_cap(connector, dp->dpcd, &dp->desc) &&
+	    drm_dp_read_sink_count(&dp->aux) <= 0)
 		status = connector_status_disconnected;
 
 	dp->connector_status = status;
