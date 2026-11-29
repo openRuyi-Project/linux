@@ -76,6 +76,7 @@ spacemit_drm_priv(struct drm_device *drm)
 
 extern const struct drm_driver spacemit_drm_drv;
 extern const struct component_master_ops spacemit_drm_master_ops;
+extern struct platform_driver spacemit_dp_driver;
 
 int spacemit_drm_mode_config_init(struct drm_device *drm);
 int spacemit_drm_of_component_probe(struct device *dev);
