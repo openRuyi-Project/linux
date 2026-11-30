@@ -22,6 +22,7 @@ static DEFINE_PER_CPU(bool, kvm_riscv_virtualization_enabled);
 
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_vsstage_tlb_no_gpa);
 DEFINE_STATIC_KEY_FALSE(kvm_riscv_no_xenvcfg);
+DEFINE_STATIC_KEY_FALSE(kvm_riscv_htval_unreliable);
 
 static void kvm_riscv_setup_vendor_features(void)
 {
@@ -37,6 +38,13 @@ static void kvm_riscv_setup_vendor_features(void)
 	    riscv_cached_marchid(0) == 0x8000000000000008ULL) {
 		static_branch_enable(&kvm_riscv_no_xenvcfg);
 		kvm_info("henvcfg and senvcfg CSRs not implemented\n");
+	}
+
+	/* SpacemiT X100: HTVAL can hold a host physical address */
+	if (riscv_cached_mvendorid(0) == SPACEMIT_VENDOR_ID &&
+	    riscv_cached_marchid(0) == 0x8000000058000002ULL) {
+		static_branch_enable(&kvm_riscv_htval_unreliable);
+		kvm_info("checking guest-page fault addresses against the guest page table\n");
 	}
 }
 
