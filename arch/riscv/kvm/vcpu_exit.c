@@ -12,6 +12,118 @@
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_nacl.h>
 
+/* HTINST values for implicit accesses of the VS-stage page table walk */
+#define HTINST_PT_READ32	0x00002000
+#define HTINST_PT_WRITE32	0x00002020
+#define HTINST_PT_READ64	0x00003000
+#define HTINST_PT_WRITE64	0x00003020
+
+/* VS-stage PTE bits, independent of the host's memory type handling */
+#define VS_PTE_V		BIT_ULL(0)
+#define VS_PTE_R		BIT_ULL(1)
+#define VS_PTE_X		BIT_ULL(3)
+#define VS_PTE_PPN_SHIFT	10
+#define VS_PTE_PPN		GENMASK_ULL(53, 10)
+#define VS_PTE_N		BIT_ULL(63)
+
+/*
+ * Translate @gva with the guest's own VS-stage page table. The guest
+ * physical addresses of the page table pages that were read are returned in
+ * @tables, so that a fault on one of them can be recognised.
+ */
+static int gstage_gva_to_gpa(struct kvm_vcpu *vcpu, unsigned long gva,
+			     gpa_t *gpa, gpa_t *tables, int *ntables)
+{
+	unsigned long vsatp = ncsr_read(CSR_VSATP);
+	gpa_t table = (gpa_t)(vsatp & SATP_PPN) << PAGE_SHIFT;
+	int level;
+	u64 pte;
+
+	*ntables = 0;
+	switch (vsatp >> SATP_MODE_SHIFT) {
+	case 0:
+		*gpa = gva;
+		return 0;
+	case 8:
+		level = 2;
+		break;
+	case 9:
+		level = 3;
+		break;
+	case 10:
+		level = 4;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	for (; level >= 0; level--) {
+		unsigned int shift = PAGE_SHIFT + 9 * level;
+		gpa_t base;
+		u64 mask;
+
+		tables[(*ntables)++] = table;
+		if (kvm_read_guest(vcpu->kvm, table + ((gva >> shift) & 0x1ff) * 8,
+				   &pte, sizeof(pte)))
+			return -EFAULT;
+		if (!(pte & VS_PTE_V))
+			return -ENOENT;
+
+		base = ((pte & VS_PTE_PPN) >> VS_PTE_PPN_SHIFT) << PAGE_SHIFT;
+		if (!(pte & (VS_PTE_R | VS_PTE_X))) {
+			table = base;
+			continue;
+		}
+
+		mask = BIT_ULL(shift) - 1;
+		if (!level && (pte & VS_PTE_N))
+			mask = SZ_64K - 1;
+		*gpa = (base & ~mask) | (gva & mask);
+		return 0;
+	}
+	return -ENOENT;
+}
+
+/*
+ * On SpacemiT X100, a vector store that takes a guest-page fault while
+ * another hart installs the G-stage leaf of the same page can report the
+ * host physical address of the page in HTVAL. KVM then emulates the store
+ * as MMIO, which fails, or handles the fault for an unrelated GPA.
+ *
+ * Do not trust HTVAL: translate STVAL with the guest's page table and use
+ * that GPA, unless HTVAL points at one of the guest's page table pages (an
+ * implicit access of the VS-stage walk) or the walk fails.
+ */
+static gpa_t gstage_check_fault_addr(struct kvm_vcpu *vcpu,
+				     struct kvm_cpu_trap *trap,
+				     gpa_t fault_addr)
+{
+	gpa_t gpa, tables[5];
+	int i, n;
+
+	switch (trap->htinst) {
+	case HTINST_PT_READ32:
+	case HTINST_PT_WRITE32:
+	case HTINST_PT_READ64:
+	case HTINST_PT_WRITE64:
+		/* HTVAL is the address of a VS-stage PTE, not of the access. */
+		return fault_addr;
+	}
+
+	if (gstage_gva_to_gpa(vcpu, trap->stval, &gpa, tables, &n))
+		return fault_addr;
+
+	for (i = 0; i < n; i++)
+		if (tables[i] >> PAGE_SHIFT == fault_addr >> PAGE_SHIFT)
+			return fault_addr;
+
+	if (gpa >> PAGE_SHIFT != fault_addr >> PAGE_SHIFT)
+		pr_warn_ratelimited("kvm: vcpu %d: guest-page fault scause 0x%lx stval 0x%lx htinst 0x%lx: HTVAL 0x%lx disagrees with the guest page table, using GPA 0x%llx\n",
+				    vcpu->vcpu_id, trap->scause, trap->stval,
+				    trap->htinst, trap->htval, gpa);
+	return gpa;
+}
+
 static int gstage_page_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 			     struct kvm_cpu_trap *trap)
 {
@@ -24,6 +136,8 @@ static int gstage_page_fault(struct kvm_vcpu *vcpu, struct kvm_run *run,
 	int ret;
 
 	fault_addr = ((gpa_t)trap->htval << 2) | (trap->stval & 0x3);
+	if (static_branch_unlikely(&kvm_riscv_htval_unreliable))
+		fault_addr = gstage_check_fault_addr(vcpu, trap, fault_addr);
 	gfn = fault_addr >> PAGE_SHIFT;
 	memslot = gfn_to_memslot(vcpu->kvm, gfn);
 	hva = gfn_to_hva_memslot_prot(memslot, gfn, &writable);
