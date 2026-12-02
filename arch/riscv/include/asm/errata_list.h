@@ -140,6 +140,28 @@ static inline bool riscv_picoheart_illegal_insn_handler(struct pt_regs *regs)
 
 #endif /* CONFIG_ERRATA_PICOHEART_CBO_CLEAN */
 
+#ifdef CONFIG_ERRATA_PICOHEART_AMOCASQ
+
+#define system_has_cmpxchg128 system_has_cmpxchg128
+static __always_inline bool system_has_cmpxchg128(void)
+{
+	/* The vendor erratum overrides the standard Zacas alternative. */
+	asm goto(ALTERNATIVE_2(
+			"nop",
+			"j %l[l_yes]",
+			STANDARD_EXT, RISCV_ISA_EXT_ZACAS, 1,
+			"nop",
+			PICOHEART_VENDOR_ID, ERRATA_PICOHEART_AMOCASQ,
+			CONFIG_ERRATA_PICOHEART_AMOCASQ)
+		: : : : l_yes);
+
+	return false;
+l_yes:
+	return true;
+}
+
+#endif /* CONFIG_ERRATA_PICOHEART_AMOCASQ */
+
 #endif /* __ASSEMBLY__ */
 
 #endif
