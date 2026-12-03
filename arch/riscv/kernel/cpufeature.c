@@ -18,6 +18,7 @@
 #include <linux/smp.h>
 #include <asm/acpi.h>
 #include <asm/alternative.h>
+#include <asm/asm-extable.h>
 #include <asm/bugs.h>
 #include <asm/cacheflush.h>
 #include <asm/cpufeature.h>
@@ -446,6 +447,44 @@ static int riscv_ext_ssccfg_validate(const struct riscv_isa_ext_data *data,
 	return -EPROBE_DEFER;
 }
 
+/*
+ * Some firmware lists Ssqosid in the devicetree or the ACPI RHCT, but
+ * leaves srmcfg inaccessible to S-mode. For example, the firmware does not
+ * set mstateen0.SRMCFG, or the hart does not implement the CSR. The first
+ * context switch then writes srmcfg and the kernel takes an illegal
+ * instruction exception. Read srmcfg and write the value back, with
+ * exception table fixups, before the extension is enabled.
+ */
+static bool riscv_srmcfg_accessible(void)
+{
+	unsigned long val = 0;
+	long ok = 0;
+
+	asm volatile(
+	"1:	csrr	%1, " __stringify(CSR_SRMCFG) "\n"
+	"2:	csrw	" __stringify(CSR_SRMCFG) ", %1\n"
+	"	li	%0, 1\n"
+	"3:\n"
+	_ASM_EXTABLE(1b, 3b)
+	_ASM_EXTABLE(2b, 3b)
+	: "+r" (ok), "+r" (val)
+	:
+	: "memory");
+
+	return ok;
+}
+
+static int riscv_ext_ssqosid_validate(const struct riscv_isa_ext_data *data,
+				      const unsigned long *isa_bitmap)
+{
+	if (!riscv_srmcfg_accessible()) {
+		pr_warn_once("Ssqosid detected in ISA string, disabling as the srmcfg CSR is not accessible\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static const unsigned int riscv_zk_bundled_exts[] = {
 	RISCV_ISA_EXT_ZKN,
 	RISCV_ISA_EXT_ZKR,
@@ -734,7 +773,7 @@ const struct riscv_isa_ext_data riscv_isa_ext[] = {
 	__RISCV_ISA_EXT_DATA(sscofpmf, RISCV_ISA_EXT_SSCOFPMF),
 	__RISCV_ISA_EXT_DATA(sscsrind, RISCV_ISA_EXT_SSCSRIND),
 	__RISCV_ISA_EXT_SUPERSET(ssnpm, RISCV_ISA_EXT_SSNPM, riscv_xlinuxenvcfg_exts),
-	__RISCV_ISA_EXT_DATA(ssqosid, RISCV_ISA_EXT_SSQOSID),
+	__RISCV_ISA_EXT_DATA_VALIDATE(ssqosid, RISCV_ISA_EXT_SSQOSID, riscv_ext_ssqosid_validate),
 	__RISCV_ISA_EXT_DATA(sstc, RISCV_ISA_EXT_SSTC),
 	__RISCV_ISA_EXT_DATA(svade, RISCV_ISA_EXT_SVADE),
 	__RISCV_ISA_EXT_DATA(svadu, RISCV_ISA_EXT_SVADU),
