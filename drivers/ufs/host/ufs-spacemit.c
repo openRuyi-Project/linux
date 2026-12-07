@@ -122,8 +122,12 @@ static int ufs_spacemit_mphy_init(struct ufs_hba *hba)
 {
 	int ret;
 
-	/* reset all mphy logical */
-	ufshcd_writel(hba, 0x003, UFS_PHY_MNG_BASE + UFS_MPHY_RST_CTRL);
+	/* The M-PHY can retain its state when a new kernel takes over. */
+	ufshcd_writel(hba, 0, UFS_PHY_MNG_BASE + UFS_MPHY_RST_CTRL);
+	ufshcd_readl(hba, UFS_PHY_MNG_BASE + UFS_MPHY_RST_CTRL);
+	fsleep(20);
+	ufshcd_writel(hba, MPHY_RSTN_CORE | MPHY_RSTN,
+		      UFS_PHY_MNG_BASE + UFS_MPHY_RST_CTRL);
 
 	/* power up all */
 	ufshcd_writel(hba, MPHY_PU_ALL, UFS_PHY_MNG_BASE + UFS_MPHY_PU_CTRL);
