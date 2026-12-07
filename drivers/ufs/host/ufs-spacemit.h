@@ -38,6 +38,8 @@
 #define UFS_AXI_CLK_LOW_FREQ_HZ		409600000UL
 
 /* PHY register magic values */
+#define MPHY_RSTN_CORE			BIT(1)
+#define MPHY_RSTN			BIT(0)
 #define MPHY_PU_ALL			0x87f
 #define MPHY_PU_WITH_HB8_RESET		0xb7f
 #define MPHY_DEVICE_REFCLK_OE		BIT(8)
