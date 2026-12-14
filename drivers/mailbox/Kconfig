@@ -360,13 +360,13 @@ config QCOM_IPCC
 
 config THEAD_TH1520_MBOX
 	tristate "T-head TH1520 Mailbox"
-	depends on ARCH_THEAD || COMPILE_TEST
+	depends on ARCH_THEAD || ARCH_ZHIHE || COMPILE_TEST
 	help
-	  Mailbox driver implementation for the Thead TH-1520 platform. Enables
-	  two cores within the SoC to communicate and coordinate by passing
-	  messages. Could be used to communicate between E910 core, on which the
-	  kernel is running, and E902 core used for power management among other
-	  things.
+	  Mailbox driver implementation for the Thead TH-1520 and Zhihe A210
+	  platforms. Enables two cores within the SoC to communicate and
+	  coordinate by passing messages. Could be used to communicate between
+	  the application processors, on which the kernel is running, and E902
+	  core used for power management among other things.
 
 config CIX_MBOX
         tristate "CIX Mailbox"
