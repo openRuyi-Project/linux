@@ -197,6 +197,7 @@ ATOMIC_OPS(xor, xor, i)
 
 #define _arch_atomic_fetch_add_unless(_prev, _rc, counter, _a, _u, sfx)	\
 ({									\
+	lrsc_backoff_guard(&(counter));					\
 	__asm__ __volatile__ (						\
 		"0:	lr." sfx "     %[p],  %[c]\n"			\
 		"	beq	       %[p],  %[u], 1f\n"		\
@@ -236,6 +237,7 @@ static __always_inline s64 arch_atomic64_fetch_add_unless(atomic64_t *v, s64 a, 
 
 #define _arch_atomic_inc_unless_negative(_prev, _rc, counter, sfx)	\
 ({									\
+	lrsc_backoff_guard(&(counter));					\
 	__asm__ __volatile__ (						\
 		"0:	lr." sfx "      %[p],  %[c]\n"			\
 		"	bltz            %[p],  1f\n"			\
@@ -262,6 +264,7 @@ static __always_inline bool arch_atomic_inc_unless_negative(atomic_t *v)
 
 #define _arch_atomic_dec_unless_positive(_prev, _rc, counter, sfx)	\
 ({									\
+	lrsc_backoff_guard(&(counter));					\
 	__asm__ __volatile__ (						\
 		"0:	lr." sfx "      %[p],  %[c]\n"			\
 		"	bgtz            %[p],  1f\n"			\
@@ -288,6 +291,7 @@ static __always_inline bool arch_atomic_dec_unless_positive(atomic_t *v)
 
 #define _arch_atomic_dec_if_positive(_prev, _rc, counter, sfx)		\
 ({									\
+	lrsc_backoff_guard(&(counter));					\
 	__asm__ __volatile__ (						\
 		"0:	lr." sfx "     %[p],  %[c]\n"			\
 		"	addi           %[rc], %[p], -1\n"		\
