@@ -188,6 +188,16 @@ config ERRATA_THEAD_WRITE_ONCE
 	  This will apply the WRITE_ONCE errata to handle the non-standard
 	  behavior via appending a fence w.o instruction for WRITE_ONCE().
 
+config ERRATA_THEAD_LRSC_BACKOFF
+	bool "Back off contended LR/SC sequences"
+	depends on ERRATA_THEAD && ARCH_SOPHGO && 64BIT && SMP && OF && MMU
+	default y
+	help
+	  Count the LR/SC sequences that are in progress on each address
+	  hash, and delay a new sequence while many are in progress. The
+	  kernel enables this at boot on dual-socket SG2042 systems. On
+	  other systems each hook stays two NOPs.
+
 config ERRATA_PICOHEART
 	bool "Picoheart errata"
 	depends on 64BIT
