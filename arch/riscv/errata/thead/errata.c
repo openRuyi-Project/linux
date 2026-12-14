@@ -3,10 +3,12 @@
  * Copyright (C) 2021 Heiko Stuebner <heiko@sntech.de>
  */
 
+#include <linux/acpi.h>
 #include <linux/bug.h>
 #include <linux/kernel.h>
 #include <linux/memory.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <asm/alternative.h>
@@ -185,6 +187,51 @@ static bool errata_probe_write_once(unsigned int stage,
 	return false;
 }
 
+/*
+ * The device tree marks a dual-socket SG2042 system with a compatible.
+ * ACPI has no such marker, so check that the harts span both sockets:
+ * socket 0 has harts 0 to 63 and socket 1 has harts 64 to 127.
+ */
+static bool sg2042_is_dual_socket(void)
+{
+	unsigned int cpu, sockets = 0;
+
+	if (acpi_disabled)
+		return of_machine_is_compatible("sophgo,sg2042-dual");
+
+	for_each_possible_cpu(cpu) {
+		unsigned long hartid = cpuid_to_hartid_map(cpu);
+
+		if (hartid >= 128)
+			return false;
+		sockets |= BIT(hartid / 64);
+	}
+
+	return sockets == (BIT(0) | BIT(1));
+}
+
+static bool errata_probe_lrsc_backoff(unsigned int stage,
+				      unsigned long arch_id, unsigned long impid)
+{
+	static bool needed __ro_after_init;
+
+	if (!IS_ENABLED(CONFIG_ERRATA_THEAD_LRSC_BACKOFF))
+		return false;
+
+	/* Modules reuse the decision made at boot. */
+	if (stage == RISCV_ALTERNATIVES_MODULE)
+		return needed;
+
+	if (stage != RISCV_ALTERNATIVES_BOOT || arch_id != 0 || impid != 0)
+		return false;
+
+	needed = sg2042_is_dual_socket();
+	if (needed)
+		pr_info("LR/SC backoff enabled\n");
+
+	return needed;
+}
+
 static u32 thead_errata_probe(unsigned int stage,
 			      unsigned long archid, unsigned long impid)
 {
@@ -202,6 +249,9 @@ static u32 thead_errata_probe(unsigned int stage,
 
 	if (errata_probe_write_once(stage, archid, impid))
 		cpu_req_errata |= BIT(ERRATA_THEAD_WRITE_ONCE);
+
+	if (errata_probe_lrsc_backoff(stage, archid, impid))
+		cpu_req_errata |= BIT(ERRATA_THEAD_LRSC_BACKOFF);
 
 	return cpu_req_errata;
 }
@@ -234,6 +284,8 @@ void thead_errata_patch_func(struct alt_entry *begin, struct alt_entry *end,
 			} else {
 				mutex_lock(&text_mutex);
 				patch_text_nosync(oldptr, altptr, alt->alt_len);
+				riscv_alternative_fix_offsets(oldptr, alt->alt_len,
+							      oldptr - altptr);
 				mutex_unlock(&text_mutex);
 			}
 		}

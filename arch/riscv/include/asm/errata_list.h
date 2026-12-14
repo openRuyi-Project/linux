@@ -27,6 +27,8 @@ ALTERNATIVE(__stringify(RISCV_PTR do_page_fault),			\
 	    CONFIG_ERRATA_SIFIVE_CIP_453)
 #else /* !__ASSEMBLER__ */
 
+#include <linux/cleanup.h>
+
 #define ALT_SFENCE_VMA_ASID(asid)					\
 asm(ALTERNATIVE("sfence.vma x0, %0", "sfence.vma", SIFIVE_VENDOR_ID,	\
 		ERRATA_SIFIVE_CIP_1200, CONFIG_ERRATA_SIFIVE_CIP_1200)	\
@@ -116,6 +118,62 @@ l_yes:
 }
 
 #endif /* CONFIG_ERRATA_PICOHEART_AMOCASQ */
+
+/*
+ * LR/SC backoff erratum
+ *
+ * Without the erratum, each hook is two NOPs. With it, the hook calls a
+ * trampoline that takes the address in t1, returns through t0 and
+ * preserves every other register. The call uses only t0, so t1 still
+ * holds the address when the trampoline starts.
+ */
+void lrsc_backoff_enter(unsigned long addr);
+void lrsc_backoff_exit(unsigned long addr);
+
+#if defined(CONFIG_ERRATA_THEAD_LRSC_BACKOFF) && \
+	!defined(NO_ALTERNATIVE) && !defined(BUILD_VDSO)
+#define ALT_LRSC_BACKOFF(tramp, addr)					\
+do {									\
+	register unsigned long __a asm("t1") = (unsigned long)(addr);	\
+									\
+	asm volatile(ALTERNATIVE("nop\n\tnop",				\
+				 "1: auipc t0, %%pcrel_hi(" #tramp ")\n\t"	\
+				 "jalr t0, %%pcrel_lo(1b)(t0)",		\
+				 THEAD_VENDOR_ID,			\
+				 ERRATA_THEAD_LRSC_BACKOFF,		\
+				 CONFIG_ERRATA_THEAD_LRSC_BACKOFF)	\
+		     : : "r" (__a) : "t0", "memory");			\
+} while (0)
+
+static __always_inline unsigned long lrsc_backoff_begin(unsigned long addr)
+{
+	ALT_LRSC_BACKOFF(lrsc_backoff_enter_tramp, addr);
+	return addr;
+}
+
+static __always_inline void lrsc_backoff_end(unsigned long addr)
+{
+	ALT_LRSC_BACKOFF(lrsc_backoff_exit_tramp, addr);
+}
+#else
+static __always_inline unsigned long lrsc_backoff_begin(unsigned long addr)
+{
+	return addr;
+}
+
+static __always_inline void lrsc_backoff_end(unsigned long addr) {}
+#endif
+
+/*
+ * Count the LR/SC sequence on @addr as in progress until the end of the
+ * scope. Entry is delayed while many sequences on the same address hash
+ * are in progress.
+ */
+DEFINE_CLASS(lrsc_backoff, unsigned long, lrsc_backoff_end(_T),
+	     lrsc_backoff_begin(addr), unsigned long addr)
+
+#define lrsc_backoff_guard(addr)	\
+	CLASS(lrsc_backoff, __UNIQUE_ID(lrsc))((unsigned long)(addr))
 
 #endif /* __ASSEMBLER__ */
 
