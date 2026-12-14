@@ -40,6 +40,7 @@
 		ulong __retx;							\
 		ulong __rc;							\
 										\
+		lrsc_backoff_guard(__ptr32b);					\
 		__asm__ __volatile__ (						\
 		       prepend							\
 		       PREFETCHW_ASM(%5)					\
@@ -162,6 +163,7 @@
 		ulong __retx;							\
 		ulong __rc;							\
 										\
+		lrsc_backoff_guard(__ptr32b);					\
 		__asm__ __volatile__ (						\
 			sc_prepend							\
 			"0:	lr.w %0, %2\n"					\
@@ -205,6 +207,7 @@
 	} else {							\
 		register unsigned int __rc;				\
 									\
+		lrsc_backoff_guard(p);					\
 		__asm__ __volatile__ (					\
 			sc_prepend					\
 			"0:	lr" lr_sfx " %0, %2\n"			\
