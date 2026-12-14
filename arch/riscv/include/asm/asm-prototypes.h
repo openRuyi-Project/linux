@@ -70,4 +70,8 @@ asmlinkage void handle_bad_stack(struct pt_regs *regs);
 asmlinkage void do_page_fault(struct pt_regs *regs);
 asmlinkage void do_irq(struct pt_regs *regs);
 
+/* LR/SC backoff trampolines, called from patched atomic sequences */
+void lrsc_backoff_enter_tramp(void);
+void lrsc_backoff_exit_tramp(void);
+
 #endif /* _ASM_RISCV_PROTOTYPES_H */
