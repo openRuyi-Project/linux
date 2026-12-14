@@ -12,6 +12,7 @@
 #include <linux/errno.h>
 #include <asm/asm.h>
 #include <asm/asm-extable.h>
+#include <asm/errata_list.h>
 
 /* We don't even really need the extable code, but for now keep it simple */
 #ifndef CONFIG_MMU
@@ -85,6 +86,7 @@ futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
 		return -EFAULT;
 	uaddr = untagged_addr(uaddr);
 
+	lrsc_backoff_guard(uaddr);
 	__enable_user_access();
 	__asm__ __volatile__ (
 	"1:	lr.w %[v],%[u]			        \n"

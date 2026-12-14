@@ -9,3 +9,4 @@ endif
 endif
 
 obj-y += errata.o
+obj-$(CONFIG_ERRATA_THEAD_LRSC_BACKOFF) += lrsc_backoff.o lrsc_backoff_tramp.o
