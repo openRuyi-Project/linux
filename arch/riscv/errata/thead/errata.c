@@ -108,6 +108,22 @@ static const struct riscv_nonstd_cache_ops thead_errata_cmo_ops = {
 	.wback_inv = &thead_errata_cache_wback_inv,
 };
 
+/* SG2042 writes back with a clean and invalidate instead of a clean. */
+static const struct riscv_nonstd_cache_ops sg2042_errata_cmo_ops = {
+	.wback = &thead_errata_cache_wback_inv,
+	.inv = &thead_errata_cache_inv,
+	.wback_inv = &thead_errata_cache_wback_inv,
+};
+
+/* The device tree marks SG2042 with a compatible. */
+static bool sg2042_cmo_clean_needed(void)
+{
+	if (!IS_ENABLED(CONFIG_ERRATA_THEAD_SG2042_CMO_CLEAN))
+		return false;
+
+	return of_machine_is_compatible("sophgo,sg2042");
+}
+
 static bool errata_probe_cmo(unsigned int stage,
 			     unsigned long arch_id, unsigned long impid)
 {
@@ -123,7 +139,12 @@ static bool errata_probe_cmo(unsigned int stage,
 	if (stage == RISCV_ALTERNATIVES_BOOT) {
 		riscv_cbom_block_size = L1_CACHE_BYTES;
 		riscv_noncoherent_supported();
-		riscv_noncoherent_register_cache_ops(&thead_errata_cmo_ops);
+		if (sg2042_cmo_clean_needed()) {
+			pr_info("SG2042 cache clean erratum enabled\n");
+			riscv_noncoherent_register_cache_ops(&sg2042_errata_cmo_ops);
+		} else {
+			riscv_noncoherent_register_cache_ops(&thead_errata_cmo_ops);
+		}
 	}
 
 	return true;

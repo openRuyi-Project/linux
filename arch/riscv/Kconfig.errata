@@ -145,6 +145,19 @@ config ERRATA_THEAD_CMO
 
 	  If you don't know what to do here, say "Y".
 
+config ERRATA_THEAD_SG2042_CMO_CLEAN
+	bool "Write back caches with clean and invalidate on Sophgo SG2042"
+	depends on ERRATA_THEAD_CMO && ARCH_SOPHGO
+	default y
+	help
+	  On Sophgo SG2042, write back the data cache for non-coherent DMA
+	  with the T-Head clean and invalidate instruction instead of the
+	  clean instruction, as the Sophgo vendor kernel does. The kernel
+	  detects SG2042 at boot; other T-Head SoCs keep using the clean
+	  instruction.
+
+	  If you don't know what to do here, say "Y".
+
 config ERRATA_THEAD_PMU
 	bool "Apply T-Head PMU errata"
 	depends on ERRATA_THEAD && RISCV_PMU_SBI
